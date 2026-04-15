@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import './App.css'
 
 const EMOTIONS = [
@@ -18,6 +18,11 @@ const EMPTY_FORM = {
   emotion: '', notes: '', date: new Date().toISOString().slice(0, 10),
 }
 
+function loadTrades() {
+  try { return JSON.parse(localStorage.getItem('trades')) ?? [] }
+  catch { return [] }
+}
+
 function pnl(trade) {
   const e = parseFloat(trade.entry), x = parseFloat(trade.exit), s = parseFloat(trade.size) || 1
   if (!e || !x) return null
@@ -30,37 +35,43 @@ function fmt(n) {
 }
 
 export default function App() {
-  const [trades, setTrades] = useState([])
+  const [trades, setTrades] = useState(loadTrades)
   const [form, setForm] = useState(EMPTY_FORM)
-  const [showForm, setShowForm] = useState(false)
-  const [editId, setEditId] = useState(null)
+  const [mode, setMode] = useState(null) // null | 'new' | trade.id
   const [expanded, setExpanded] = useState({})
+  const [symbolError, setSymbolError] = useState('')
+
+  useEffect(() => {
+    localStorage.setItem('trades', JSON.stringify(trades))
+  }, [trades])
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
   const toggleExpand = (id) => setExpanded(e => ({ ...e, [id]: !e[id] }))
 
   const openEdit = (trade) => {
-    setEditId(trade.id)
-    setForm({ symbol: trade.symbol, direction: trade.direction, entry: trade.entry, exit: trade.exit, size: trade.size, emotion: trade.emotion, notes: trade.notes, date: trade.date })
-    setShowForm(false)
+    setMode(trade.id)
+    setForm({ ...trade })
+    setSymbolError('')
   }
 
-  const cancelForm = () => { setShowForm(false); setEditId(null); setForm(EMPTY_FORM) }
+  const cancelForm = () => { setMode(null); setForm(EMPTY_FORM); setSymbolError('') }
 
   const saveTrade = () => {
-    if (!form.symbol.trim()) return alert('Please enter a symbol.')
-    if (editId) {
-      setTrades(ts => ts.map(t => t.id === editId ? { ...form, id: editId } : t))
-      setEditId(null)
+    if (!form.symbol.trim()) { setSymbolError('Symbol is required.'); return }
+    setSymbolError('')
+    if (mode && mode !== 'new') {
+      setTrades(ts => ts.map(t => t.id === mode ? { ...form, id: mode } : t))
+      setExpanded(e => { const n = { ...e }; delete n[mode]; return n })
     } else {
-      setTrades(ts => [{ ...form, id: Date.now() }, ...ts])
+      setTrades(ts => [{ ...form, id: crypto.randomUUID() }, ...ts])
     }
     setForm(EMPTY_FORM)
-    setShowForm(false)
+    setMode(null)
   }
 
   const totalPnl = trades.reduce((sum, t) => sum + (pnl(t) ?? 0), 0)
-  const wins = trades.filter(t => (pnl(t) ?? 0) > 0).length
+  const closedTrades = trades.filter(t => pnl(t) !== null)
+  const wins = closedTrades.filter(t => pnl(t) > 0).length
 
   return (
     <div className="app">
@@ -77,7 +88,7 @@ export default function App() {
           </div>
           <div className="stat-card">
             <div className="label">Win Rate</div>
-            <div className="value">{trades.length ? Math.round(wins / trades.length * 100) : 0}%</div>
+            <div className="value">{closedTrades.length ? Math.round(wins / closedTrades.length * 100) : 0}%</div>
           </div>
           <div className="stat-card">
             <div className="label">Total P&L</div>
@@ -88,18 +99,19 @@ export default function App() {
 
       <div className="toolbar">
         <span className="section-label">{trades.length} {trades.length === 1 ? 'trade' : 'trades'}</span>
-        <button className="btn-primary" onClick={() => { setShowForm(s => !s); setEditId(null); setForm(EMPTY_FORM) }}>
-          {showForm ? 'Cancel' : '+ Log Trade'}
+        <button className="btn-primary" onClick={() => { setMode(m => m === 'new' ? null : 'new'); setForm(EMPTY_FORM); setSymbolError('') }}>
+          {mode === 'new' ? 'Cancel' : '+ Log Trade'}
         </button>
       </div>
 
-      {(showForm || editId) && (
+      {mode !== null && (
         <div className="form-card">
-          <h2>{editId ? 'Edit Trade' : 'New Trade'}</h2>
+          <h2>{mode !== 'new' ? 'Edit Trade' : 'New Trade'}</h2>
           <div className="form-grid">
             <div className="field">
               <label>Symbol</label>
-              <input placeholder="e.g. AAPL, BTC" value={form.symbol} onChange={e => set('symbol', e.target.value.toUpperCase())} />
+              <input placeholder="e.g. AAPL, BTC" value={form.symbol} onChange={e => { set('symbol', e.target.value.toUpperCase()); setSymbolError('') }} />
+              {symbolError && <span className="field-error">{symbolError}</span>}
             </div>
             <div className="field">
               <label>Date</label>
@@ -145,13 +157,13 @@ export default function App() {
           </div>
           <div className="form-actions">
             <button className="btn-ghost" onClick={cancelForm}>Cancel</button>
-            <button className="btn-primary" onClick={saveTrade}>{editId ? 'Update Trade' : 'Save Trade'}</button>
+            <button className="btn-primary" onClick={saveTrade}>{mode !== 'new' ? 'Update Trade' : 'Save Trade'}</button>
           </div>
         </div>
       )}
 
       <div className="trade-list">
-        {trades.length === 0 && !showForm && (
+        {trades.length === 0 && mode === null && (
           <div className="empty">
             <div className="empty-icon">📒</div>
             <p>No trades yet. Hit <strong>+ Log Trade</strong> to get started.</p>
@@ -196,7 +208,7 @@ export default function App() {
 
               <div className="trade-actions-row">
                 <button className="btn-edit" onClick={() => openEdit(t)}>Edit</button>
-                <button className="btn-remove" onClick={() => setTrades(ts => ts.filter(x => x.id !== t.id))}>Remove</button>
+                <button className="btn-remove" onClick={() => { setTrades(ts => ts.filter(x => x.id !== t.id)); setExpanded(e => { const n = { ...e }; delete n[t.id]; return n }) }}>Remove</button>
               </div>
             </div>
           )
